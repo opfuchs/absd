@@ -27,7 +27,37 @@ pub fn write(s: &str) {
         byte_out(b);
     }
 }
+// With translation off, RAM has Device attributes. The log lock's exclusive
+// accesses can fault there (including under HVF). Only the boot CPU runs,
+// with interrupts masked. Keep sending UART bytes immediately, then replay
+// the banner, at most four bank lines and the frame count to the log once.
+const EARLY_CAPACITY: usize = 512;
+static mut EARLY_LOG: [u8; EARLY_CAPACITY] = [0; EARLY_CAPACITY];
+static mut EARLY_LEN: usize = 0;
+
+pub(super) fn record_boot_output() {
+    unsafe {
+        // The BSP has finished early output and no other CPU is active.
+        let log = &*core::ptr::addr_of!(EARLY_LOG);
+        for &byte in &log[..EARLY_LEN] {
+            absd_kernel::kernel_log::LOG.byte(byte, None);
+        }
+        EARLY_LEN = 0;
+    }
+}
+
 pub fn byte_out(b: u8) {
+    if unsafe { crate::BOOT_ROOT == 0 } {
+        unsafe {
+            // A long pre-MMU panic still goes to the UART.
+            if EARLY_LEN < EARLY_CAPACITY {
+                EARLY_LOG[EARLY_LEN] = b;
+                EARLY_LEN += 1;
+            }
+        }
+        tx().push(b, &mut Console);
+        return;
+    }
     absd_kernel::kernel_log::LOG.byte(b, absd_kernel::kernel_log::timestamp(crate::sched::now()));
     display_byte_out(b);
 }
@@ -120,6 +150,8 @@ pub fn tx_dropped() -> u64 {
 /// queued bytes leave at line rate between writes, and a changed loss count
 /// is published to the kernel log ring.
 pub(crate) fn pump() {
+    #[cfg(feature = "arm64-shell")]
+    rx::poll();
     tx().pump(&mut Console);
     report_loss();
 }
@@ -170,7 +202,6 @@ pub(crate) fn end_output() {
 /// Waits, without an ending, until the queue has left (the first-light timer
 /// mark measures line time). Bounded per byte by the stall limit and in total
 /// by its own count of busy reads (`serial_tx::FATAL_POLLS`).
-#[cfg(feature = "arm64-first-light")]
 pub(crate) fn drain_line() {
     let mut left = absd_kernel::serial_tx::FATAL_POLLS;
     let mut spend = || {
@@ -244,20 +275,74 @@ pub fn hex_digits(v: u64, n: u32) {
         byte_out(b"0123456789abcdef"[((v >> (shift * 4)) & 15) as usize]);
     }
 }
+// Only the single-CPU shell receives input. The scheduler calls pump()
+// before scanning blocked readers, including after each idle timer wake.
+#[cfg(feature = "arm64-shell")]
+mod rx {
+    use absd_kernel::console_input::{Input, Source};
+
+    static mut INPUT: Input = Input::new();
+    static mut ERRORS: crate::pl011::Errors = crate::pl011::Errors::new();
+
+    pub fn input_errors() -> crate::pl011::Errors {
+        crate::kernel_lock::assert_current_owner();
+        unsafe { ERRORS }
+    }
+
+    fn with_input<T>(f: impl FnOnce(&mut Input) -> T) -> T {
+        crate::kernel_lock::assert_current_owner();
+        // No UART ISR or second CPU accesses this queue.
+        unsafe { f(&mut *core::ptr::addr_of_mut!(INPUT)) }
+    }
+
+    pub(super) fn poll() {
+        with_input(|input| {
+            // Bound work per scheduler pass even with continuous host input.
+            for _ in 0..64 {
+                let Some(word) = crate::uart_receive() else {
+                    break;
+                };
+                // Same BSP and lock as INPUT. No interrupt handler reads DR.
+                let errors = unsafe { &mut *core::ptr::addr_of_mut!(ERRORS) };
+                if let Some(byte) = errors.receive(word) {
+                    input.push(Source::Serial, byte);
+                }
+            }
+        });
+    }
+
+    pub fn input_available() -> usize {
+        with_input(|input| input.available())
+    }
+    pub fn input_dropped() -> u64 {
+        with_input(|input| input.total_dropped())
+    }
+    pub fn take_input(out: &mut [u8]) -> usize {
+        with_input(|input| {
+            input.report_loss(crate::sched::now(), &absd_kernel::kernel_log::LOG);
+            input.take(out)
+        })
+    }
+}
+#[cfg(feature = "arm64-shell")]
+pub use rx::{input_available, input_dropped, input_errors, take_input};
+
+#[cfg(not(feature = "arm64-shell"))]
 pub fn input_available() -> usize {
     0
 }
 pub fn input_readable() -> bool {
     input_available() != 0
 }
+#[cfg(not(feature = "arm64-shell"))]
 pub fn input_dropped() -> u64 {
     0
 }
-/// This backend has no input queue: availability and reads remain empty.
-/// No keyboard text can be pending, so the shared focus-cut hook removes none.
+/// Only serial input can be pending. Keyboard focus changes leave it alone.
 pub fn purge_keyboard_input() -> usize {
     0
 }
+#[cfg(not(feature = "arm64-shell"))]
 pub fn take_input(_: &mut [u8]) -> usize {
     0
 }

@@ -57,6 +57,7 @@ pub mod mwm_successor;
 pub mod mwm_terminal;
 pub mod random;
 pub mod semantic_trace;
+pub mod shell_line;
 
 pub use allocator::MapAllocator;
 
@@ -275,6 +276,7 @@ pub use arch::{alignment_check, set_alignment_check};
 #[cfg(target_arch = "aarch64")]
 #[path = "arch/aarch64.rs"]
 mod arch;
+pub use arch::probe_undefined;
 #[cfg(test)]
 mod syscall3_test;
 

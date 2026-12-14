@@ -35,6 +35,28 @@ pub unsafe fn finish_process_suite() -> ! {
         assert_eq!(table.occupied_count(), 0);
         assert!(crate::sched::object_tables_empty());
         assert_eq!(frames.allocated_frames(), stats.frame_baseline);
+        // A short interactive session can finish without a timer preemption.
+        if crate::sched::boot_mode() == crate::sched::BootMode::Shell {
+            assert!(stats.console_reads > 0);
+            #[cfg(feature = "arm64-shell")]
+            {
+                let errors = crate::serial::input_errors();
+                crate::out("ARM SHELL UART overruns=");
+                crate::number(errors.overruns);
+                crate::out(" corrupt=");
+                crate::number(errors.corrupt);
+                crate::out("\n");
+            }
+            crate::out("ARM SHELL INPUT reads=");
+            crate::number(stats.console_reads);
+            crate::out(" waits=");
+            crate::number(stats.console_waits);
+            crate::out(" dropped=");
+            crate::number(crate::serial::input_dropped());
+            crate::out("\n");
+            crate::out("ARM SHELL RECLAIM OK\nARM PSCI POWEROFF\n");
+            crate::poweroff();
+        }
         assert!(stats.preempts > 0, "no actual preemption");
         let preempts = stats.preempts;
         crate::smp::finish();

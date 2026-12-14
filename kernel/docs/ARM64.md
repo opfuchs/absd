@@ -1,5 +1,143 @@
 # Bounded ARM64 virtual platform
 
+## Apple Silicon development
+
+Use a native arm64 terminal with Xcode Command Line Tools, Homebrew, rustup
+and Python 3. From the repository root, install the kernel dependencies once.
+The host's default Rust toolchain stays unchanged. The kernel directory
+selects Rust 1.98.0 through `rust-toolchain.toml`.
+
+```sh
+brew install qemu
+rustup toolchain install 1.98.0 --profile minimal \
+  --target aarch64-unknown-none,aarch64-unknown-none-softfloat \
+  --component llvm-tools-preview,rustfmt,clippy
+```
+
+The build uses `LLVM_OBJCOPY` if set, then `llvm-objcopy-18` on PATH, then
+the toolchain's bundled `llvm-objcopy`. It also needs `sha256sum` (available
+with Homebrew coreutils on systems that lack it).
+
+| From the repository root | Result |
+| --- | --- |
+| `make -C kernel arm64-build` | Build freestanding user ELFs and `kernel/build/arm64/kernel.img`. |
+| `make -C kernel arm64-run` | Stream one guest boot to the terminal. |
+| `make -C kernel arm64-test` | Check a boot within 120 seconds and keep `kernel/build/arm64/serial.log`. |
+| `make -C kernel arm64-host-test` | Build the guest fixtures and run the kernel library tests on the ARM64 host. |
+| `make -C kernel arm64-shell` | Boot production init and the freestanding console shell. |
+| `make -C kernel arm64-shell-test` | Drive the shell and save `kernel/build/arm64-shell/serial.log`. |
+
+The run and test targets use QEMU `virt-8.2`, GICv3, one vCPU, 512 MiB
+and no disks or network. They select HVF with the host CPU on Apple
+Silicon. There is no automatic retry under emulation. On other hosts
+they default to TCG with a Cortex-A72. Use `ARM64_ACCEL=tcg` to request
+that configuration on the Mac.
+
+The `arm64-run` and `arm64-test` targets run the portability workload. Deliberate user
+faults are part of the test. Look for `ARM A2 OK` followed by
+`ARM PSCI POWEROFF`. A kernel panic can also power off QEMU with a zero
+exit code, so use `arm64-test` for a pass/fail verdict. There is no
+interactive shell or Platform service boot in this image.
+
+For broader coverage, run the multicore checks under HVF and the
+early hardware diagnostics under TCG. The HVF suite probes EL2 for up
+to two minutes and records a skip in `kernel/build/arm64-gic/result.json`
+if the guest never starts. The diagnostic suite includes EL2 entry.
+
+```sh
+make -C kernel arm64-gic-test ARM64_GIC_ARGS="--accel hvf --full-smp"
+make -C kernel arm64-first-light-test
+```
+
+## Automated checks
+
+From the repository root on an ARM64 host, run the following targets.
+
+| Command | Coverage |
+| --- | --- |
+| `make -C kernel arm64-check-fast` | 24 checks covering host tests, guest boots, the interactive shell, build contracts and guest Clippy. |
+| `make -C kernel arm64-check-full` | Adds six first-light boots and, when using HVF, a second boot and shell test with TCG. |
+| `make -C kernel arm64-clippy` | Checks host tests, kernel profiles and shell programs with warnings denied. |
+| `make -C kernel arm64-shell-prop-test ARM64_PROP_SEED=42 ARM64_PROP_STEPS=20` | Replays a seeded sequence of interactive commands. |
+
+The combined suite uses separate default output directories for each profile
+and records its latest results in `kernel/build/arm64-pipeline/result.json`.
+For individual builds, set `ABSD_ARM_BUILD` to select an output directory.
+Use separate directories for the shell and portability images. The build
+script also accepts comma-separated features such as `arm64,arm64-shell`.
+The shell excludes first-light, SMP qualification and the RK3568 UART.
+
+The GitHub Actions workflow runs Clippy and the full suite on an ARM64 Linux
+runner under TCG. This produces 25 checks because the two TCG tests already
+run in the fast suite. Download the run's artifact for JSON results and serial
+logs. HVF coverage requires a local Apple Silicon run.
+
+## Interactive ARM64 console
+
+Start with `make -C kernel arm64-shell`. At the `> ` prompt try these
+commands, one per line.
+
+```text
+help
+hello-b
+exit7
+hello-b |
+sleeper 60000 &
+jobs
+kill 1
+wait
+trap
+quit
+```
+
+`exit7` returns status 7. A trailing `|` captures a program's output in a
+pipe and reports its size. A trailing `&` starts a background job. The
+argument to `sleeper` is a tick count (about 1 ms per tick). `trap` faults
+only the child and returns control to the shell. Backspace and Delete
+correct typing. The raw editor ignores CSI and SS3 cursor sequences.
+CR, LF and CRLF submit a line. Adjacent CR and LF count once even across
+reads or a prompt, so send a second LF to submit an empty line.
+Init reaps remaining children before shutdown, so a long
+background sleep can delay `quit`. A clean session ends with
+`ARM SHELL RECLAIM OK` and `ARM PSCI POWEROFF`.
+
+The `arm64-shell` feature has a separate image in `kernel/build/arm64-shell`.
+Production init starts the shell with exactly one console handle. The
+shell profile enables the PL011 FIFOs. The scheduler reads up to 64 bytes
+per poll on the boot CPU, including on idle timer wakes. The shutdown line
+`ARM SHELL UART` reports hardware overrun events and bytes discarded for
+break, parity or framing errors. One overrun can represent several lost
+bytes. The `dropped` count on `ARM SHELL INPUT` covers software FIFO loss.
+The shell tests require all three counters to be zero. Receive interrupts
+and sustained physical UART traffic remain unqualified. This profile is
+single-core and has no filesystem or network services. The default test image retains its own init and fault fixtures.
+
+## Candidate for the first physical boot
+
+The [ODROID-M1](https://www.hardkernel.com/shop/odroid-m1-with-4gbyte-ram/)
+uses the RK3568B2. Its [U-Boot configuration](https://github.com/u-boot/u-boot/blob/master/configs/odroid-m1-rk3568_defconfig)
+selects the same early UART address as the RK3568 code here (`0xfe660000`).
+The [board device tree](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/rockchip/rk3568-odroid-m1.dts)
+selects serial2 at 1,500,000 baud. This makes the M1 a candidate for
+testing. No physical boot has been verified here.
+
+To compile the RK3568 diagnostic kernel separately from the VM, run from
+the repository root. This produces `kernel/build/arm64-rk3568/kernel.img`.
+
+```sh
+make -C kernel arm64-build ABSD_ARM_BUILD="$PWD/kernel/build/arm64-rk3568" \
+  ABSD_ARM_FEATURES=arm64,arm64-first-light,arm64-console-dwapb-rk3568
+```
+
+The image requires a bootloader and the M1's own device tree. The existing
+`arm64-first-light-build` generates commands specifically for the YY3568.
+Before booting the M1, check its firmware handoff, the final device tree
+including RAM banks and reserved ranges, and placement at the fixed link
+address `0x40080000`. The first goal is a serial capture ending in
+`ARM FIRST LIGHT OK`. This diagnostic stops before userspace.
+
+## Scope and qualification history
+
 The source port derives from accepted ARM executable boundary `15651dc`.
 Prior exact artifacts remain at custody commit `5b23232`; independent bounded
 B1–B4 review is `dfaabb9`. Those evidence/review commits are references, not

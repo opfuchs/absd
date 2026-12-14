@@ -545,23 +545,9 @@ impl SpawnError {
     }
 }
 
-/// Creates a runnable process from an embedded program image, building it
-/// in place in its table slot. Every frame the loader touched is returned
-/// and the slot released if any step fails. The aarch64 kernel starts init
-/// through it; x86_64 passes init its boot mode (`spawn_with`) and probes
-/// construction through `spawn_probe`.
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
-pub unsafe fn spawn(
-    program: usize,
-    right: CreationRight,
-    root: init_entry::RootGrants,
-) -> Result<u64, SpawnError> {
-    unsafe { spawn_with_arg(program, right, 0, root) }
-}
-
 /// Creates and atomically activates a legacy-entry program with an explicit
-/// startup argument. The kernel uses this to start init with its boot mode;
-/// userspace spawn reaches the same build-then-activate boundary.
+/// startup argument. Init uses `spawn_with` directly so its bootstrap grant
+/// is installed before activation on both architectures.
 pub unsafe fn spawn_with_arg(
     program: usize,
     right: CreationRight,
@@ -575,7 +561,7 @@ pub unsafe fn spawn_with_arg(
 
 pub use absd_kernel::handle::Transfer;
 
-/// `spawn` plus the child's entry arguments: an optional duplicated handle
+/// Creates an inactive child with entry arguments: an optional duplicated handle
 /// (`RSI`, or zero) and one argument word (`RDX`). The reference a
 /// transferred cell handle carries is taken before the child can run.
 pub unsafe fn spawn_with(
@@ -1815,7 +1801,8 @@ pub extern "C" fn commit_cpu_switch() -> ! {
                     stats().fpu_peer_preempts += 1;
                 }
             }
-            if stats().preempts <= 8 {
+            // Avoid writing scheduler traces through the live ARM prompt.
+            if stats().preempts <= 8 && !cfg!(feature = "arm64-shell") {
                 serial::write("USER PREEMPT pid=");
                 serial::decimal(previous_pid);
                 serial::write(" -> pid=");

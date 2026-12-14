@@ -15,6 +15,15 @@ listed with their digests in the release's checksum files. The
 source archive carries Platform at the release commit in `platform/`
 and at `0258024f` in `platform-kit/`. The kit runs `cc` in the guest.
 
+## Develop the ARM64 kernel on Apple Silicon
+
+The [ARM64 development guide](kernel/docs/ARM64.md#apple-silicon-development)
+covers the Rust targets and QEMU setup. From this directory, run
+`make -C kernel arm64-shell` for the interactive console. Type `help` to
+list commands and `quit` to shut down. Use `make -C kernel arm64-shell-test`
+for a scripted session or `make -C kernel arm64-test` for the separate
+portability workload. The Platform and operator image still target x86-64.
+
 ## Check and build the kernel from a source download
 
 On the stated Ubuntu x86-64 host, install the Rust toolchain pinned in

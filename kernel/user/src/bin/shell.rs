@@ -19,8 +19,11 @@ absd_user::entry!(main);
 #[path = "../usb_console_test.rs"]
 mod usb_console_test;
 
-const LINE_CAPACITY: usize = 96;
+use absd_user::shell_line::{Edit, Line};
 const MAX_JOBS: usize = 8;
+#[cfg(target_arch = "aarch64")]
+const ARM_HELP: &str = "Programs: hello-b, exit7, sleeper [ticks], trap\n\
+                        Commands: jobs, wait, kill N, help, quit\n";
 
 #[derive(Clone, Copy)]
 struct Job {
@@ -48,8 +51,9 @@ fn main(start: Start) -> i32 {
     let _ = shell
         .console
         .write_str("absd shell: program [argument] [& or |], jobs, wait, kill N, or quit\n");
-    let mut line = [0u8; LINE_CAPACITY];
-    let mut length = 0;
+    #[cfg(target_arch = "aarch64")]
+    let _ = shell.console.write_str(ARM_HELP);
+    let mut line = Line::new(cfg!(target_arch = "aarch64"));
     let _ = shell.console.write_str("> ");
     loop {
         let mut chunk = [0u8; 32];
@@ -57,10 +61,17 @@ fn main(start: Start) -> i32 {
             return 85;
         };
         for &byte in &chunk[..count] {
-            match byte {
-                b'\n' | b'\r' => {
-                    let command = &line[..length];
-                    length = 0;
+            match line.push(byte) {
+                Edit::Ignore => {}
+                Edit::Echo(b) => {
+                    let _ = shell.console.write_all(&[b]);
+                }
+                Edit::Erase => {
+                    let _ = shell.console.write_str("\x08 \x08");
+                }
+                Edit::Submit(command) => {
+                    #[cfg(target_arch = "aarch64")]
+                    let _ = shell.console.write_str("\n");
                     if command == b"quit" {
                         let _ = shell.console.write_str("shell: bye\n");
                         return 0;
@@ -68,11 +79,6 @@ fn main(start: Start) -> i32 {
                     shell.run(command);
                     let _ = shell.console.write_str("> ");
                 }
-                _ if length < LINE_CAPACITY => {
-                    line[length] = byte;
-                    length += 1;
-                }
-                _ => {}
             }
         }
     }
@@ -87,6 +93,11 @@ impl Shell {
             return;
         };
         match name {
+            #[cfg(target_arch = "aarch64")]
+            b"help" => {
+                let _ = self.console.write_str(ARM_HELP);
+                return;
+            }
             b"jobs" => return self.list_jobs(),
             b"wait" => return self.collect_jobs(),
             b"kill" => {
@@ -104,6 +115,13 @@ impl Shell {
                 b"|" => capture = true,
                 _ => argument = parse_decimal(word),
             }
+        }
+        // The two boot programs are not commands. In particular a captured
+        // nested shell would have a pipe in place of its required console.
+        #[cfg(target_arch = "aarch64")]
+        if matches!(name, b"shell" | b"init") {
+            let _ = self.console.write_str("shell: reserved boot program\n");
+            return;
         }
         let Some(index) = program::NAMES
             .iter()
