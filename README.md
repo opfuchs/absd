@@ -1,4 +1,18 @@
-# ABSD Developer Preview 4 source
+# ABSD fork, based on the Developer Preview 4 source
+
+This repository is an independent fork of ABSD. It is not an ABSD release,
+and the upstream project has not reviewed or accepted what it adds. The
+[fork charter](FORK.md) says what the fork is, what it has changed and
+what has not been checked.
+
+The base is the public Developer Preview 4 source release, commit
+`707914f` of `https://github.com/unpingable/absd`. The rest of this file
+is the base release's text, apart from the ARM64 section. Read its
+statements about the release, the binary kit and the source manifest as
+describing the base: `kernel/` here has changed since, and the x86-64
+instructions below have not been rerun on the fork.
+
+## The base release
 
 This source export holds the kernel, Platform and Utils sources of
 ABSD Developer Preview 4, an x86-64 QEMU operator/core preview. See
